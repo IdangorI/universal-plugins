@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+SRC="${BASH_SOURCE[0]}"
+while [ -L "$SRC" ]; do
+  DIR="$(cd -P "$(dirname "$SRC")" && pwd)"
+  SRC="$(readlink "$SRC")"
+  [[ "$SRC" != /* ]] && SRC="$DIR/$SRC"
+done
+ROOT="$(cd -P "$(dirname "$SRC")/.." && pwd)"
+SEP=":"
+if command -v cygpath >/dev/null 2>&1; then
+  ROOT="$(cygpath -w "$ROOT")"
+  SEP=";"
+  export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
+fi
+export PYTHONPATH="$ROOT${PYTHONPATH:+$SEP$PYTHONPATH}"
+export PYTHONIOENCODING=utf-8
+for PY in python3 python py; do
+  if command -v "$PY" >/dev/null 2>&1 && "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+    exec "$PY" -m universal_plugins "$@"
+  fi
+done
+echo "upl: Python 3.10+ not found on PATH" >&2
+exit 127

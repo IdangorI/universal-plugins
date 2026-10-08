@@ -1,0 +1,22 @@
+{
+  "name": "universal-plugins",
+  "version": "0.3.0",
+  "description": "Minecraft plugin lab: cached, incremental project analysis (architecture, conventions, bugs, vulnerabilities, live dependency versions) plus a real Paper/Folia test server with play-testing through the real Minecraft client (input + screenshots) or headless bots.",
+  "author": {
+    "name": "shake"
+  },
+  "license": "MIT",
+  "keywords": [
+    "minecraft",
+    "paper",
+    "folia",
+    "spigot",
+    "bukkit",
+    "plugin-development",
+    "static-analysis",
+    "testing",
+    "playtest",
+    "rcon",
+    "mineflayer"
+  ]
+}

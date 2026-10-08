@@ -1,0 +1,14 @@
+{
+  "name": "universal-plugins",
+  "description": "Universal Plugins: analyze, test and debug Minecraft server plugins with Claude Code.",
+  "owner": {
+    "name": "shake"
+  },
+  "plugins": [
+    {
+      "name": "universal-plugins",
+      "source": "./",
+      "description": "Minecraft plugin analysis, real-server testing and in-game play-testing."
+    }
+  ]
+}
