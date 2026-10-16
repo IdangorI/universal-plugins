@@ -1,0 +1,8 @@
+name: UplAgent
+version: '${version}'
+main: dev.universalplugins.agent.UplAgent
+api-version: '1.20'
+folia-supported: true
+load: POSTWORLD
+description: Universal Plugins test agent. Lets the upl CLI observe and drive a local test server (localhost only, token protected).
+authors: [universal-plugins]

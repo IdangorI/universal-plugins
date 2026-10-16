@@ -26,6 +26,14 @@ JOINED = re.compile(r"\b(\w{1,16}) joined the game")
 LOST = re.compile(r"\b(\w{1,16}) lost connection: (.+)")
 CLIENT_PROBLEM = re.compile(r"Disconnected|Connection lost|Couldn't connect|Failed to connect|Incompatible|Outdated|kicked", re.I)
 CHAT = re.compile(r"\[CHAT\] (.*)")
+CONNECTING = re.compile(r"Connecting to [\w.:\[\]-]+(?:, |:)\d+")
+STALL_SECONDS = 45
+REFUSED = (
+    re.compile(r"^(?P<who>.+?) lost connection: (?P<why>.+)$"),
+    re.compile(r"^Disconnecting (?P<who>.+?): (?P<why>.+)$"),
+    re.compile(r"^\[connected player\] (?P<who>\w{1,16}) \([^)]*\)(?::| has)? ?(?P<why>(?:kicked from server|unable to connect|disconnected while).*)$"),
+    re.compile(r"^\[initial connection\] (?P<who>\S+?)(?: \([^)]*\))?:? (?P<why>.*(?:disconnect|refused|outdated|incompatible).*)$", re.I),
+)
 GAME_OPTIONS = {
     "pauseOnLostFocus": "false", "onboardAccessibility": "false", "skipMultiplayerWarning": "true",
     "joinedFirstServer": "true", "tutorialStep": "none", "narrator": "0", "realmsNotifications": "false",
@@ -472,6 +480,7 @@ def _quote_argfile(arg: str) -> str:
 
 
 def _launch_direct(cfg: dict, option: Option, name: str, size: tuple[int, int], memory: str) -> dict:
+    """`cfg` carries the address to join ("port") and the server's Java as a fallback runtime ("java")."""
     install, version_id = option.install, option.version_id
     profile = _load_profile(install.root, version_id)
     game_dir = GAME_HOME / "game"
@@ -620,25 +629,34 @@ def install_client(project: Project, where: str | None, version: str | None) -> 
     return lines
 
 
-def _needs_via(project: Project, cfg: dict, client_version: str) -> str | None:
-    target = cfg["version"]
+def _plugin_names(project: Project, name: str) -> set[str]:
+    try:
+        cfg = server.load(project, name)
+    except CliError:
+        return set()
+    return {p.name.lower().split("-")[0] for p in (server.directory(project, cfg) / "plugins").glob("*.jar")}
+
+
+def _needs_via(project: Project, route: dict, target: str, client_version: str) -> str | None:
     if not client_version or client_version == target:
         return None
-    plugins = server.directory(project, cfg) / "plugins"
-    have = {p.name.lower().split("-")[0] for p in plugins.glob("*.jar")}
     need = ["viaversion"] if version_key(client_version) > version_key(target) else ["viaversion", "viabackwards"]
-    missing = [n for n in need if n not in have]
-    if missing:
-        return (f"client {client_version} ≠ server {target}: run `upl server addplugin {' '.join(missing)}` and "
-                "`upl server restart` first, or `upl client install` to add the matching version to a launcher")
-    return None
+    if route["proxy"] and all(n in _plugin_names(project, route["proxy"]) for n in need):
+        return None
+    backends = [route["target"]] if not route["proxy"] else [n for n in route["watch"] if n != route["proxy"]]
+    missing = [n for n in need if any(n not in _plugin_names(project, b) for b in backends)]
+    if not missing:
+        return None
+    where = "" if backends == [server.MAIN] else f"-S {route['proxy'] or backends[0]} "
+    return (f"client {client_version} ≠ server {target}: run `upl {where}server addplugin {' '.join(missing)}` and restart first "
+            f"(on a network, adding them to the proxy covers every backend), or `upl client install` to add the matching version to a launcher")
 
 
 def launch(project: Project, via: str | None, version: str | None, instance: str | None, name: str | None,
-           account: str | None, op: bool, size: tuple[int, int], memory: str, timeout: int, install_missing: bool = True) -> list[str]:
-    cfg = server.load(project)
-    if not server.running(cfg):
-        raise CliError("test server is not running (`upl server start`)")
+           account: str | None, op: bool, size: tuple[int, int], memory: str, timeout: int, install_missing: bool = True,
+           wait: bool = True) -> list[str]:
+    route = server.route(project)
+    cfg = server.load(project, route["target"] or route["land"])
     previous = read_json(_state_path(project))
     if previous and _window(previous, required=False):
         return ["game client already running; `upl client stop` first or keep using it"]
@@ -654,36 +672,76 @@ def launch(project: Project, via: str | None, version: str | None, instance: str
         out += lines
         timeout = max(timeout, 600)
     option = option or choose(pool, target)
-    problem = _needs_via(project, cfg, option.version)
+    problem = _needs_via(project, route, target, option.version)
     if problem:
-        raise CliError(problem)
+        raise CliError("\n".join(out + [problem]))
     name = name or prefs.get("client.name") or "Tester"
     if op and option.via == "direct":
-        with server.rcon(cfg) as r:
-            r.command(f"op {name}")
+        server.op_everywhere(project, name, route["watch"])
     GAME_HOME.mkdir(parents=True, exist_ok=True)
-    server.new_log_text(project, cfg)
+    for watched in route["watch"]:
+        try:
+            watched_cfg = server.load(project, watched)
+        except CliError:
+            continue
+        if server.running(watched_cfg):
+            server.new_log_text(project, watched_cfg)
     started = time.time()
+    connect = {"port": route["port"], "java": cfg.get("java")}
     if option.via == "direct":
-        state = _launch_direct(cfg, option, name, size, memory)
+        state = _launch_direct(connect, option, name, size, memory)
     elif option.instance:
-        state = _launch_instance(cfg, option.instance, account)
+        state = _launch_instance(connect, option.instance, account)
     else:
         state = _launch_manual(found["official"], option.game_dir or official_root())
-    state.update(started_at=started, log_offset=0, shot=None)
+    state.update(started_at=started, log_offset=0, shot=None, watch=route["watch"], proxy=route["proxy"], land=route["land"],
+                 target=route["target"], port=route["port"], op=op and option.via != "direct", joined=False)
     save_state(project, state)
-    out.append(f"launching via {option.via}: {option.label}")
+    address = f"127.0.0.1:{route['port']}" + (f" (proxy {route['proxy']})" if route["proxy"] else "")
+    out.append(f"launching via {option.via}: {option.label} → {address}")
     if option.via == "launcher":
         pick = f"select the \"{INSTALL_NAME.format(version=option.version)}\" installation, " if option.version else ""
-        out.append(f"ask the user to {pick}press Play and join Multiplayer → Direct Connection → 127.0.0.1:{cfg['port']}"
+        out.append(f"ask the user to {pick}press Play and join Multiplayer → Direct Connection → 127.0.0.1:{route['port']}"
                    + ("; once the launcher has downloaded it, later launches start automatically" if option.version else ""))
-        timeout = max(timeout, 300)
-    out += _wait_join(project, cfg, state, timeout)
-    state = load_state(project)
-    if op and option.via != "direct" and state.get("name"):
-        with server.rcon(cfg) as r:
-            r.command(f"op {state['name']}")
+        out.append("then run `upl client wait` (waits up to 10 minutes for the player to join)")
+        return out
+    if not wait:
+        return out + ["`upl client wait` waits until the player has joined"]
+    try:
+        out += _join(project, state, timeout)
+    except CliError as e:
+        raise CliError("\n".join(out + [str(e)])) from None
     return out
+
+
+def wait(project: Project, timeout: int) -> list[str]:
+    state = load_state(project)
+    if state.get("joined"):
+        return [f"{state.get('name')} is already in (on {state.get('server')}); `upl client status`"]
+    return _join(project, state, timeout)
+
+
+def _join(project: Project, state: dict, timeout: int) -> list[str]:
+    lines = _wait_join(project, state, timeout)
+    if state.get("target") and state.get("server") != state["target"]:
+        lines += _switch(project, state, state["target"])
+    if state.get("op") and state.get("name"):
+        server.op_everywhere(project, state["name"], state.get("watch") or [server.selected()])
+        lines.append(f"{state['name']} is now operator")
+    state["joined"] = True
+    save_state(project, state)
+    return lines
+
+
+def _switch(project: Project, state: dict, target: str) -> list[str]:
+    _prepare(project)
+    d = desktop()
+    d.keys(["t"])
+    time.sleep(0.25)
+    d.type_text(f"/server {target}")
+    time.sleep(0.05)
+    d.keys(["enter"])
+    return [f"> /server {target}"] + _wait_join(project, state, 60, require=target)
 
 
 def _client_log(state: dict) -> Path:
@@ -708,36 +766,92 @@ def _crash_hint(state: dict) -> str:
     return "game exited: " + (truncate(" | ".join(problems[-3:]), 600) if problems else truncate(output[-600:], 600))
 
 
-def _wait_join(project: Project, cfg: dict, state: dict, timeout: int) -> list[str]:
+def _refusal(message: str, name: str | None) -> str | None:
+    """A server or proxy log line saying that our player's connection was refused or dropped, else None."""
+    for pattern in REFUSED:
+        match = pattern.search(message)
+        if not match:
+            continue
+        who = match.group("who")
+        anonymous = "/" in who or "GameProfile" in who or who[:1].isdigit()
+        if not name or anonymous or re.search(rf"\b{re.escape(name)}\b", who, re.I):
+            return match.group("why").strip()
+    return None
+
+
+def _failure(project: Project, state: dict, message: str, chunks: dict[str, list[str]]) -> CliError:
+    out = [message] + _join_tail(project, chunks)
+    try:
+        if _window(state, required=False):
+            out += screenshot(project, None, None)
+            out.append("the screenshot shows what the game displays (disconnect reason, prompt or loading screen); "
+                       "the client is still open: fix the cause, then `upl client stop` and launch again")
+    except Exception:
+        pass
+    return CliError("\n".join(out))
+
+
+def _wait_join(project: Project, state: dict, timeout: int, require: str | None = None) -> list[str]:
     deadline = time.time() + timeout
-    server_text, client_problems = [], []
+    watch = state.get("watch") or [server.selected()]
+    chunks: dict[str, list[str]] = {n: [] for n in watch}
+    client_problems: list[str] = []
+    connecting_at = None
     while time.time() < deadline:
-        chunk = server.new_log_text(project, cfg)
-        server_text.append(chunk)
-        for line in chunk.splitlines():
-            if (lost := LOST.search(line)) and lost.group(1) == (state["name"] or lost.group(1)):
-                return [f"{lost.group(1)} was disconnected: {lost.group(2)}"] + _join_tail(project, server_text)
-            if (joined := JOINED.search(line)) and (not state["name"] or joined.group(1) == state["name"]):
-                state["name"] = joined.group(1)
-                save_state(project, state)
-                window = wait_until(lambda: _window(state, required=False), 20, 0.5)
-                size = ""
-                if window:
-                    _, _, w, h = desktop().client_rect(window)
-                    size = f", window {w}x{h}"
-                return [f"{state['name']} joined the server{size}"] + _join_tail(project, server_text)
-        client_problems += [l for l in _new_client_text(project, state).splitlines() if CLIENT_PROBLEM.search(l)]
+        for name in watch:
+            try:
+                cfg = server.load(project, name)
+            except CliError:
+                continue
+            if not server.running(cfg):
+                continue
+            chunk = server.new_log_text(project, cfg)
+            if not chunk:
+                continue
+            chunks[name].append(chunk)
+            for entry in logs.parse(chunk):
+                reason = _refusal(entry.message, state.get("name"))
+                if reason:
+                    raise _failure(project, state, f"{state.get('name') or 'the player'} was refused by {name}: {reason}", chunks)
+                joined = JOINED.search(entry.message)
+                if joined and not server.is_proxy(cfg) and (not state.get("name") or joined.group(1) == state["name"]) \
+                        and (not require or name == require):
+                    state["name"] = joined.group(1)
+                    state["server"] = name
+                    save_state(project, state)
+                    window = wait_until(lambda: _window(state, required=False), 20, 0.5)
+                    size = ""
+                    if window:
+                        _, _, w, h = desktop().client_rect(window)
+                        size = f", window {w}x{h}"
+                    where = f" on {name}" if len(watch) > 1 else ""
+                    return [f"{state['name']} joined the server{where}{size}"] + _join_tail(project, chunks)
+        for line in _new_client_text(project, state).splitlines():
+            if CONNECTING.search(line):
+                connecting_at = connecting_at or time.time()
+            if CLIENT_PROBLEM.search(line) and not CHAT.search(line):
+                client_problems.append(line)
         if state.get("pid") and not pid_alive(state["pid"]):
-            raise CliError(_crash_hint(state))
+            raise CliError("\n".join([_crash_hint(state)] + _join_tail(project, chunks)))
+        if connecting_at and not require and time.time() - connecting_at > STALL_SECONDS:
+            hint = f"; client log: {truncate(client_problems[-1], 300)}" if client_problems else ""
+            raise _failure(project, state, f"the client started connecting {STALL_SECONDS}s ago but never joined "
+                                           f"(refused at the login screen, a resource-pack prompt, or a version mismatch){hint}", chunks)
         time.sleep(0.5)
     hint = f"; client log: {truncate(client_problems[-1], 300)}" if client_problems else ""
-    raise CliError(f"no player joined within {timeout}s{hint} (the client may still be loading: `upl client status`)")
+    raise _failure(project, state, f"no player joined within {timeout}s{hint} (the client may still be loading or downloading: "
+                                   f"`upl client wait` keeps waiting, `upl client shot` shows the screen)", chunks)
 
 
-def _join_tail(project: Project, chunks: list[str]) -> list[str]:
-    entries = logs.parse("".join(chunks))
-    lines = logs.summarize(entries, server.packages(project), "WARN", limit=20)
-    return (["server log (WARN+ during join):"] + lines + [f"diagnosis: {h}" for h in logs.diagnose(entries)]) if lines else []
+def _join_tail(project: Project, chunks: dict[str, list[str]]) -> list[str]:
+    out = []
+    for name, parts in chunks.items():
+        entries = logs.parse("".join(parts))
+        lines = logs.summarize(entries, server.packages(project), "WARN", limit=20)
+        if lines:
+            label = "server log (WARN+ during join):" if len(chunks) == 1 else f"server log [{name}] (WARN+ during join):"
+            out += [label] + lines + [f"diagnosis: {h}" for h in logs.diagnose(entries)]
+    return out
 
 
 def _window(state: dict, required: bool = True) -> Window | None:
@@ -798,7 +912,7 @@ def aftermath(project: Project, wait: float, shot: bool) -> list[str]:
     text = _new_client_text(project, state)
     out = [f"[chat] {truncate(m.group(1), 300)}" for line in text.splitlines() if (m := CHAT.search(line))] or ["(no new chat)"]
     out += [f"client: {truncate(line, 200)}" for line in text.splitlines() if CLIENT_PROBLEM.search(line) and not CHAT.search(line)]
-    out += server.log_tail(project)
+    out += server.activity(project, state.get("watch"))
     if shot:
         out += screenshot(project, None, None)
     return out
@@ -881,7 +995,7 @@ def screenshot(project: Project, scale: float | None, crop: str | None) -> list[
     image = frame.region(x, y, w, h, step)
     shots = project.ensure_dir() / "shots"
     shots.mkdir(exist_ok=True)
-    for old in sorted(shots.glob("*.png"))[:-14]:
+    for old in sorted(shots.glob("*.png"), key=lambda f: f.stat().st_mtime)[:-14]:
         old.unlink(missing_ok=True)
     path = shots / f"shot-{time.strftime('%H%M%S')}-{int(time.time() * 1000) % 1000:03d}.png"
     path.write_bytes(image.png())
@@ -900,7 +1014,9 @@ def status(project: Project) -> list[str]:
     if not window:
         return [f"game client: not running (last: {state['via']} {state.get('version') or ''})"]
     _, _, w, h = desktop().client_rect(window)
-    return [f"game client: {state['via']} {state.get('version') or ''} as {state.get('name') or '?'}, \"{window.title}\" {w}x{h}"]
+    where = f" on {state['server']}" if state.get("server") and len(state.get("watch") or []) > 1 else ""
+    joined = "" if state.get("joined", True) else " (not joined yet: `upl client wait`)"
+    return [f"game client: {state['via']} {state.get('version') or ''} as {state.get('name') or '?'}{where}, \"{window.title}\" {w}x{h}{joined}"]
 
 
 def chat_log(project: Project, everything: bool) -> list[str]:

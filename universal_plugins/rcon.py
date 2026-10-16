@@ -19,13 +19,17 @@ class Rcon:
             self.sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
         except OSError as e:
             raise CliError(f"RCON connection to {self.host}:{self.port} failed: {e}") from None
-        request_id = self._send(AUTH, self.password)
-        while True:
-            response_id, kind, _ = self._read()
-            if kind == EXEC:
-                break
-        if response_id == -1 or response_id != request_id:
-            raise CliError("RCON authentication failed (check rcon.password in server.properties)")
+        try:
+            request_id = self._send(AUTH, self.password)
+            while True:
+                response_id, kind, _ = self._read()
+                if kind == EXEC:
+                    break
+            if response_id == -1 or response_id != request_id:
+                raise CliError("RCON authentication failed (check rcon.password in server.properties)")
+        except (CliError, OSError) as e:
+            self.sock.close()
+            raise CliError(str(e)) from None
         return self
 
     def __exit__(self, *_):

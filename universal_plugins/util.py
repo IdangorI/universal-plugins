@@ -208,9 +208,9 @@ def port_free(port: int, host: str = "127.0.0.1") -> bool:
     return True
 
 
-def free_port(preferred: int) -> int:
-    for port in range(preferred, preferred + 100):
-        if port_free(port):
+def free_port(preferred: int, avoid: set[int] | None = None) -> int:
+    for port in range(preferred, preferred + 200):
+        if port not in (avoid or set()) and port_free(port):
             return port
     raise CliError(f"no free port near {preferred}")
 
@@ -233,6 +233,41 @@ def java_major(java: str) -> int | None:
         return None
     major = int(match.group(1))
     return int(match.group(2)) if major == 1 and match.group(2) else major
+
+
+def _java_homes() -> list[Path]:
+    exe = "java.exe" if os.name == "nt" else "java"
+    roots = [Path.home() / ".jdks", Path.home() / ".gradle" / "jdks", Path.home() / ".sdkman" / "candidates" / "java"]
+    if os.name == "nt":
+        for base in {os.environ.get("ProgramFiles", "C:/Program Files"), os.environ.get("ProgramW6432", "C:/Program Files")}:
+            roots += [Path(base) / v for v in ("Java", "Eclipse Adoptium", "Zulu", "Microsoft", "Amazon Corretto", "BellSoft",
+                                                 "Semeru", "OpenJDK", "GraalVM")]
+    elif os.name == "posix":
+        roots += [Path("/usr/lib/jvm"), Path("/Library/Java/JavaVirtualMachines"), Path("/opt/java")]
+    found = []
+    for root in roots:
+        if root.is_dir():
+            found += sorted(root.glob(f"*/bin/{exe}")) + sorted(root.glob(f"*/Contents/Home/bin/{exe}"))
+    return found
+
+
+def find_java(minimum: int, preferred: str | None = None) -> tuple[str | None, int | None]:
+    """The first Java at least `minimum`: `preferred`, then JAVA_HOME, PATH and the usual JDK install folders."""
+    exe = "java.exe" if os.name == "nt" else "java"
+    candidates = [preferred, os.environ.get("JAVA_HOME") and str(Path(os.environ["JAVA_HOME"]) / "bin" / exe), which("java")]
+    candidates += [str(p) for p in _java_homes()]
+    best: tuple[str | None, int | None] = (None, None)
+    seen = set()
+    for candidate in candidates:
+        if not candidate or candidate in seen or not Path(candidate).exists():
+            continue
+        seen.add(candidate)
+        major = java_major(candidate)
+        if major and major >= minimum:
+            return candidate, major
+        if major and (best[1] or 0) < major:
+            best = (candidate, major)
+    return None, best[1]
 
 
 def truncate(text: str, limit: int = 160) -> str:

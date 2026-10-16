@@ -191,7 +191,7 @@ if os.name == "nt":
                 if self.user32.IsWindowVisible(hwnd):
                     cls = ctypes.create_unicode_buffer(64)
                     self.user32.GetClassNameW(hwnd, cls, 64)
-                    if cls.value.startswith("GLFW"):
+                    if cls.value.startswith(("GLFW", "SDL")):
                         title = ctypes.create_unicode_buffer(256)
                         self.user32.GetWindowTextW(hwnd, title, 256)
                         pid = wintypes.DWORD()

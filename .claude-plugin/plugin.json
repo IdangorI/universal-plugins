@@ -1,7 +1,7 @@
 {
   "name": "universal-plugins",
-  "version": "0.3.0",
-  "description": "Minecraft plugin lab: cached, incremental project analysis (architecture, conventions, bugs, vulnerabilities, live dependency versions) plus a real Paper/Folia test server with play-testing through the real Minecraft client (input + screenshots) or headless bots.",
+  "version": "0.4.0",
+  "description": "Minecraft plugin lab: cached, incremental project analysis (architecture, conventions, bugs, vulnerabilities, live dependency versions) plus real Paper/Folia test servers and Velocity networks, an in-server agent that shows Claude live state, exceptions, cancelled events and slow listeners, and play-testing through the real Minecraft client or headless bots.",
   "author": {
     "name": "shake"
   },

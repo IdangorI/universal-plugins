@@ -5,6 +5,8 @@
 - **Analyze once, reuse everywhere.** The project is analyzed into `.universal-plugins/ANALYSIS.md`: architecture, conventions to preserve, extension recipes, dependency versions, bugs and vulnerabilities. Each new session gets a one-line note saying the file exists and which files changed since it was written, so Claude reads it instead of re-exploring the code and refreshes only the changed parts.
 - **Live data, not memory.** Platform versions, support status and Java requirements come from the PaperMC API. Library and Gradle plugin versions come from the repositories in your build. Deprecations come from the compiler running against your real API jar.
 - **A real test server.** Universal Plugins downloads and runs a Paper or Folia server, deploys your plugin, runs console commands and condenses the logs: stack traces are deduplicated, your own frames are marked, and known errors are explained.
+- **An agent inside the server.** UplAgent, a Kotlin plugin installed on every test server, shows Claude what is really happening: exceptions with the responsible plugin, which listener cancelled an event, slow listeners, GUI clicks, logins and kicks, live player, inventory, GUI, block and entity state, and any plugin's internal fields by reflection. It also acts: commands as a player, synthetic clicks, permissions.
+- **Multi-server networks.** `upl network setup --servers lobby,game` creates several Paper/Folia backends behind a Velocity proxy, for plugins that talk across servers. Any command targets one server with `-S NAME` or all of them with `-S all`.
 - **Play-tests in the real game.** Claude launches the Minecraft client you already have installed, joins the test server, types commands, clicks GUI slots, moves and looks around, and reads screenshots and the chat to see what actually happens. Headless mineflayer bots are available as a lighter option.
 
 ## Install
@@ -54,6 +56,8 @@ Your answer is saved per project (`upl config tester=…`), and you can change i
 ## CLI
 
 ```text
+global: -S/--server NAME targets one server (default main; `all` where supported), -C/--project DIR
+
 upl scan [--changed] [--full]       facts + rule findings → .universal-plugins/facts.md, .universal-plugins/scan.json
 upl deps [--refresh]                current vs latest versions (live, cached 6 h)
 upl versions [paper|folia|velocity] live platform versions, support status, Java minimum
@@ -71,15 +75,23 @@ upl logs [--all] [--grep RE] [--plugin NAME] [--level L] [--tail N --raw] [--pee
 upl wait "<regex>" [--timeout S]
 
 upl client detect | install [--launcher official|multimc|prism] [--version V]
-upl client launch [--via direct|launcher|multimc|prism] [--no-install] [--version V] [--instance I] [--name N] [--op]
+upl server list | remove NAME [--files]
+upl network setup [--servers a,b] [--proxy NAME] [--port P] [--forwarding legacy|none] | status | start | stop | restart
+
+upl agent [report|status|players|player P|gui P|look P|block X Y Z|entities|world|plugins|plugin NAME|config PLUGIN [PATH]
+           |files PLUGIN [PATH]|inspect TARGET [PATH] [--set V]|events|wait|perf|threads|trace on|off
+           |sudo P TEXT|click P SLOT|interact P|perm P NODE [true|false|unset]]
+
+upl client launch [--via direct|launcher|multimc|prism] [--no-install] [--no-wait] [--version V] [--instance I] [--name N] [--op]
+upl client wait [--timeout S]
 upl client chat TEXT | key KEY[+KEY]... [--hold S] | look YAW PITCH
 upl client click X Y [--right|--shift|--hover] | slot N [--rows R] [--right|--shift|--hover]
 upl client shot [--scale S] [--crop x,y,w,h] | chatlog [--all] | status | stop
 
-upl bot install | list | start NAME [--op] [--version V] | stop [NAME]
+upl bot install | list | start NAME [--op] [--version V] | switch NAME SERVER | stop [NAME]
 upl bot state|messages|chat|click|close|hotbar|use|use-block|look|attack NAME ...
 
-upl config [tester=client|bot|console] [client.via=…] [client.version=…] [client.instance=…] [client.name=…] [client.multimc=PATH]
+upl config [tester=client|bot|console] [agent=on|off] [agent.trace=on|off] [client.via=…] [client.version=…] [client.instance=…] [client.name=…] [client.multimc=PATH]
 ```
 
 ## Static rules
@@ -109,8 +121,13 @@ The rules are a cheap first pass. The analyze skill then has Claude confirm each
 .universal-plugins/facts.md      generated facts and findings (commit optional)
 .universal-plugins/state.json    snapshot hashes used for change detection
 .universal-plugins/suppress.txt  accepted false positives
+.universal-plugins/servers/      further servers and proxies (-S NAME), git-ignored
 .universal-plugins/server/       test server; git-ignored along with shots/, client.json, config.json, bots/ and other runtime files
 ```
+
+## The agent plugin
+
+Source in `agent/` (Kotlin, Paper API 1.20.1, Java 17 bytecode, Folia-aware); the built jar ships as `universal_plugins/assets/upl-agent.jar`. Rebuild it with `cd agent && ./gradlew deploy`. It listens on 127.0.0.1 only, with a random token written to `plugins/UplAgent/agent.json`, and is meant for local test servers only.
 
 ## License
 

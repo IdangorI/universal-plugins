@@ -14,7 +14,8 @@ DESCRIPTOR_NAMES = ("plugin.yml", "paper-plugin.yml", "bungee.yml", "velocity-pl
 SKIP_DIRS = {".git", ".gradle", ".idea", ".vscode", ".universal-plugins", ".kotlin", "build", "target", "out", "node_modules", "run", "bin", "logs"}
 TRACKED_SUFFIXES = {".java", ".kt", ".kts", ".gradle", ".xml", ".yml", ".yaml", ".json", ".properties", ".toml"}
 MAX_TRACKED_BYTES = 2 << 20
-GITIGNORE = ("server/", "server.json", "bots/", "bots.json", "client.json", "shots/", "config.json", "build.log", "deps.json", "cache/")
+GITIGNORE = ("server/", "server.json", "servers/", "bots/", "bots.json", "client.json", "shots/", "config.json", "build.log", "deps.json",
+             "cache/")
 
 
 class Project:

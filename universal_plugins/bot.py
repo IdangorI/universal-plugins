@@ -62,9 +62,7 @@ def _events(log: Path) -> list[dict]:
 
 
 def start(project: Project, name: str, version: str | None, op: bool, timeout: int = 45) -> list[str]:
-    cfg = server.load(project)
-    if not server.running(cfg):
-        raise CliError("test server is not running (`upl server start`)")
+    route = server.route(project)
     if not (BOT_HOME / "node_modules" / "mineflayer").exists():
         raise CliError("mineflayer not installed; run `upl bot install`")
     bots = _registry(project)
@@ -74,11 +72,10 @@ def start(project: Project, name: str, version: str | None, op: bool, timeout: i
     if not bridge.exists() or bridge.read_bytes() != BRIDGE.read_bytes():
         shutil.copy2(BRIDGE, bridge)
     if op:
-        with server.rcon(cfg) as r:
-            r.command(f"op {name}")
+        server.op_everywhere(project, name, route["watch"])
     log = project.ensure_dir() / "bots" / f"{name}.log"
-    pid = spawn_detached([which("node", "node.exe"), str(bridge), "--host", "127.0.0.1", "--port", str(cfg["port"]),
-                          "--username", name, "--version", version or "auto"], BOT_HOME, log)
+    pid = spawn_detached([which("node", "node.exe"), str(bridge), "--host", "127.0.0.1", "--port", str(route["port"]),
+                          "--username", name, "--version", version or route.get("version") or "auto"], BOT_HOME, log)
 
     def outcome():
         for event in _events(log):
@@ -97,9 +94,29 @@ def start(project: Project, name: str, version: str | None, op: bool, timeout: i
             out.append(f"mineflayer supports up to {supported[-1] if supported else _supported_latest()}; install ViaVersion + ViaBackwards "
                        "(`upl server addplugin viaversion` and `viabackwards`), restart, then `upl bot start NAME --version <supported>`")
         return out
-    bots[name] = {"pid": pid, "control": control, "log": project.rel(log)}
+    bots[name] = {"pid": pid, "control": control, "log": project.rel(log), "watch": route["watch"]}
     _save_registry(project, bots)
-    return [f"{name} joined (protocol {result.get('version')}){' as operator' if op else ''}"] + render_state(request(project, name, {"op": "state"}))
+    out = [f"{name} joined (protocol {result.get('version')}){' as operator' if op else ''}" +
+           (f" through proxy {route['proxy']}, landed on {route['land']}" if route["proxy"] else "")]
+    if route["proxy"] and route["target"] and route["target"] != route["land"]:
+        out += switch(project, name, route["target"])
+    return out + render_state(request(project, name, {"op": "state"}))
+
+
+def switch(project: Project, name: str, target: str, timeout: int = 30) -> list[str]:
+    """Move a bot to another backend of the network with Velocity's /server command."""
+    cfg = server.load(project, target)
+    server.new_log_text(project, cfg)
+    request(project, name, {"op": "chat", "text": f"/server {target}"})
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for line in server.new_log_text(project, cfg).splitlines():
+            if f"{name} joined the game" in line:
+                return [f"> /server {target}", f"{name} moved to {target}"]
+        time.sleep(0.3)
+    messages = render_messages(request(project, name, {"op": "messages"}))
+    raise CliError("\n".join([f"{name} did not arrive on {target} within {timeout}s after /server {target}"] + messages +
+                             server.activity(project, _registry(project).get(name, {}).get("watch"))))
 
 
 def request(project: Project, name: str, payload: dict, timeout: float = 20) -> dict | list:
@@ -128,7 +145,7 @@ def act(project: Project, name: str, payload: dict, wait: float) -> list[str]:
     state = request(project, name, {"op": "state"})
     if state.get("window"):
         out += render_window(state["window"])
-    out += server.log_tail(project)
+    out += server.activity(project, _registry(project).get(name, {}).get("watch"))
     return out
 
 

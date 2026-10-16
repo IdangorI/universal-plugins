@@ -1,6 +1,6 @@
 ---
 name: server
-description: Build, deploy, run and debug a Minecraft plugin on a real local Paper or Folia test server. Plays the plugin through the real Minecraft client (launched from the user's installed launcher files, driven with keyboard/mouse input and screenshots) or through scripted mineflayer bots, with RCON console commands and condensed log analysis with known-error diagnosis. Use when asked to test, run, reproduce, debug or verify a Minecraft plugin in-game, check startup or runtime errors, or confirm a fix actually works.
+description: Build, deploy, run and debug a Minecraft plugin on real local Paper or Folia test servers, including multi-server Velocity networks for cross-server plugins. An in-server agent shows live state, exceptions with the responsible plugin, which listener cancelled an event, and slow listeners. Plays the plugin through the real Minecraft client (launched from the user's installed launcher files, driven with keyboard/mouse input and screenshots) or through scripted mineflayer bots, with RCON console commands and condensed log analysis with known-error diagnosis. Use when asked to test, run, reproduce, debug or verify a Minecraft plugin in-game, check startup or runtime errors, or confirm a fix actually works.
 ---
 
 # Test and debug on a real server
@@ -24,6 +24,51 @@ upl server addplugin luckperms placeholderapi        # Modrinth slug, then Hanga
 upl server addplugin hangar:ViaVersion modrinth:vaultunlocked https://…/Plugin.jar ./libs/Other.jar
 ```
 
+## See inside the server: the agent
+
+Every Paper/Folia test server (1.20+) gets UplAgent, a small plugin that is your eyes and hands inside the server. Use it before guessing.
+
+```bash
+upl agent                        # report: TPS/MSPT, DISABLED plugins, exceptions (with plugin + trace), cancelled events, slow listeners, deadlocks
+upl agent events [--type exception|cancelled|slow-listener|command|gui-click|login|kick ...] [--player P] [--grep RE] [--since ID]
+upl agent wait --type exception --timeout 30    # block until something happens
+upl agent player Tester          # location, health, inventory (names, lore, enchants, PDC), open GUI, scoreboard sidebar, permissions
+upl agent gui Tester             # the open GUI: title, InventoryHolder class, every slot
+upl agent look Tester | block X Y Z | entities Tester --radius 10 | world
+upl agent plugin MyPlugin        # listeners (Event@priority method), commands, tasks, services, channels, data files, listener time
+upl agent config MyPlugin [path] | files MyPlugin [path]
+upl agent inspect MyPlugin economy.balances[Tester]   # live internal state by reflection (fields, getters, [index]); --set VALUE changes a field
+upl agent perf | threads         # listener time per plugin; server-thread stack and deadlocks when the server hangs
+upl agent sudo Tester /shop buy 1          # run a command or chat exactly as if the player typed it
+upl agent click Tester 13 --click shift_left   # synthetic InventoryClickEvent (listeners only, no vanilla item movement)
+upl agent interact Tester [--left]         # synthetic PlayerInteractEvent on the looked-at block
+upl agent perm Tester shop.admin [true|false|unset]
+```
+
+- Every `cmd`, client and bot action also prints new agent events (`agent:` block), so you usually see *why* something happened without asking, e.g. `InventoryClickEvent cancelled by MyPlugin (com.x.ShopListener#onClick @high) for Tester`.
+- Listener tracing wraps other plugins' listeners to attribute cancels and time; `upl agent trace off` (or `upl config agent.trace=off`) disables it. `upl config agent=off` removes the agent entirely.
+- Exception traces mark frames in the project's packages with `>` once `upl scan` has run.
+
+## Several servers (networks)
+
+For plugins that run on many servers and talk to each other (BungeeCord/Velocity messaging, shared databases, proxy plugins):
+
+```bash
+upl network setup --servers lobby,game1,game2   # creates missing backends (copies of main) + a Velocity proxy in front
+upl -S all server deploy --build                # builds once; Paper jars go to backends, Velocity jars (velocity-plugin.json) to the proxy
+upl network start | status | stop
+upl bot start Alice                             # joins through the proxy and lands on the first backend
+upl -S game1 bot start Bob                      # joins, then /server game1
+upl bot switch Alice game2
+upl -S game1 cmd "list"  |  upl -S all cmd "plugins"  |  upl -S all logs  |  upl -S game1 agent
+upl server list | upl -S NAME server setup ... | upl server remove NAME [--files]
+```
+
+- `-S NAME` (or `UPL_SERVER=NAME`) targets one server; `-S all` works for server start/stop/restart/status/deploy/addplugin, `cmd` and `logs`. Without `-S` the target is `main`, the original server (or the running proxy when main is not running).
+- Backends use BungeeCord forwarding (`spigot.yml bungeecord: true`, set on start), so players must come through the proxy; `--forwarding none` keeps direct joins possible.
+- Velocity has no console: run proxy commands as a player (`/server`, `/glist`) and read `upl -S proxy logs`. Velocity 4 needs Java 25; setup finds an installed JDK automatically.
+- After a client or bot action on a network, logs and agent events of every running server are shown, labelled by server.
+
 ## Choose how to play-test (once per project)
 
 Console commands (`upl cmd`) are always allowed. Playing as a player needs the user's permission:
@@ -46,7 +91,8 @@ Console commands (`upl cmd`) are always allowed. Playing as a player needs the u
 ## Real game client
 
 ```bash
-upl client launch --op           # starts the game, joins the test server, waits until the player is in
+upl client launch --op           # starts the game, joins the test server (the proxy on a network), waits until the player is in
+upl client wait                  # after the user pressed Play in a launcher, or after launch --no-wait
 upl client install               # only add the server's version to a launcher (--launcher official|multimc|prism)
 upl client chat /shop open       # opens chat, types, sends; prints received chat + server log
 upl client shot                  # screenshot → .universal-plugins/shots/*.png; then Read the file to see it
@@ -71,6 +117,8 @@ upl client status | stop
 - Save tokens: the chat and server log printed after every action usually answer the question. Screenshot only when visual state matters (GUIs, items, scoreboards, titles, holograms, particles, blocks). Add `--shot` to an action to capture right after it. Use `--crop` (coordinates of the previous screenshot) for details, and `--scale 0.5` for a cheap overview.
 - Close GUIs (`key esc`) before `chat`. If a screenshot shows the pause menu or a dialog, dismiss it first. `click` coordinates and `--crop` always refer to the most recent screenshot.
 - For a chest GUI, slot numbers follow the window order: container slots first, then the 27 inventory slots, then the 9 hotbar slots. This matches the bot numbering.
+- If the join fails, launch stops early with the reason (refused by the server or proxy, version mismatch, or stuck at "Connecting" for 45s) and a screenshot of what the game shows. Read the screenshot, fix the cause, `upl client stop`, launch again.
+- When launch says the user must press Play in their launcher, it returns at once: tell the user, then run `upl client wait`.
 - Tell the user before a long session that the game window will take focus while actions run.
 
 ## Test bots
@@ -106,4 +154,4 @@ Each bot action prints the chat, actionbar and title messages received, the open
 
 - Prefer a restart (`deploy`) over `/reload`, which leaves stale state and gives misleading results.
 - Paper bundles spark: `upl cmd "spark tps"` and `upl cmd "spark health"` are local. `spark profiler` uploads results to spark.lucko.me, so ask the user before running it.
-- When finished, close the game and bots and stop the server (`upl client stop`, `upl bot stop`, `upl server stop`) unless the user wants them running. Record what was verified in the "Runtime verification" section of `.universal-plugins/ANALYSIS.md` (one line per check), and update the status of affected findings.
+- When finished, close the game and bots and stop the servers (`upl client stop`, `upl bot stop`, `upl server stop` or `upl network stop`) unless the user wants them running. Record what was verified in the "Runtime verification" section of `.universal-plugins/ANALYSIS.md` (one line per check), and update the status of affected findings.

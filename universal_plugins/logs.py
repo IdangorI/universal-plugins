@@ -7,12 +7,14 @@ from pathlib import Path
 
 from universal_plugins.util import strip_colors, truncate
 
-LATEST = re.compile(r"^\[(\d\d:\d\d:\d\d)\] \[([^\]]*?)/(\w+)\]: ?(.*)$")
+LATEST = re.compile(r"^\[(\d\d:\d\d:\d\d)\] \[([^\]]*?)/(\w+)\](?: \[[\w.$]+\])?: ?(.*)$")
 CONSOLE = re.compile(r"^\[(\d\d:\d\d:\d\d) (\w+)\]: ?(.*)$")
 NOISE = re.compile(
     r"^Thread RCON Client /[\d.:]+ (?:started|shutting down)$|^\[Rcon\]|^\*{10,}$|SERVER IS RUNNING IN OFFLINE/INSECURE MODE"
     r"|^The server will make no attempt to authenticate|^While this makes the game possible to play without internet"
     r"|^To change this, set \"online-mode\"|^It is recommended that you update as soon as possible|^https://papermc\.io/downloads"
+    r"|^Whilst this makes it possible to use BungeeCord|^Please see http://www\.spigotmc\.org/wiki/firewall-guide"
+    r"|^The proxy is running in offline mode"
 )
 CONTINUATION = re.compile(r"^\s+at |^\s*Caused by: |^\s*\.\.\. \d+ more")
 EXCEPTION_HEADER = re.compile(r"^[\w.$]+(?:Exception|Error|Throwable)\b")
@@ -173,7 +175,7 @@ def diagnose(entries: list[Entry]) -> list[str]:
 def enabled_plugins(entries: list[Entry]) -> list[str]:
     names = []
     for e in entries:
-        match = re.search(r"Enabling (\S+) v(\S+)", e.message)
+        match = re.search(r"Enabling (\S+) v(\S+)", e.message) or re.search(r"Loaded plugin (\S+) (\S+)", e.message)
         if match:
             names.append(f"{match.group(1)} {match.group(2)}")
     return list(dict.fromkeys(names))
