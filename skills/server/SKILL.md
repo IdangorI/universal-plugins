@@ -88,6 +88,15 @@ Console commands (`upl cmd`) are always allowed. Playing as a player needs the u
 3. Read the result. Every action prints what came back: chat received by the player, the server log lines it produced, and `diagnosis:` lines. In condensed stack traces, `>` marks frames in the project's own packages, so open those `file:line`s first.
 4. Fix the code, `upl server deploy --build`, and repeat the same exercise to confirm.
 
+### Keep slow commands short
+
+Make slow commands finish sooner. Still run every test and check you normally would, just as often, including the slow ones.
+
+- Run slow work that doesn't depend on each other at the same time in one tool call, for example checks on different servers (`-S game1`, `-S game2`). For a network, `upl -S all server deploy --build` builds once and restarts the running servers together, and `upl network start` starts them together.
+- Don't overlap builds of the same project (they share output files), or commands on the same server (each one consumes the new log lines, so the results get mixed up).
+- When you write a script to check or measure something, make it finish in about a minute, unless you need a longer run to get a reliable answer.
+- Don't save time in a way that could overload the computer, damage the user's project, or make the results less reliable. Still ask the user wherever this skill says to.
+
 ## Real game client
 
 ```bash
